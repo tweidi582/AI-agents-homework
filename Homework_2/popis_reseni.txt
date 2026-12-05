@@ -1,0 +1,71 @@
+Úkol 2: Tvorba no-code agenta
+Asistent knihkupectví (n8n)
+=====================================
+
+Vyzkoušet online (veřejný chat):
+https://tomas-agenti.app.n8n.cloud/webhook/f6e4ceee-90d0-4cd2-96f5-908ba3f5ac50/chat
+
+
+O čem to je
+-----------
+AI asistent pro personál malého knihkupectví. V chatu se ho dá normálně česky zeptat
+třeba „Co nám dochází na skladě?“ nebo „Kolik jsme utržili v listopadu?“ a on si odpověď
+sám najde v databázi. Umí taky založit novou objednávku nebo změnit stav existující,
+ale před každým zápisem se nejdřív zeptá, jestli to opravdu chceš.
+
+
+Z čeho se skládá
+----------------
+- Chat: veřejné chatovací okno s úvodní zprávou.
+- AI agent s modelem OpenAI gpt-4.1-mini. Sám si vybírá, který nástroj a kdy použije.
+- Paměť v databázi (Postgres Chat Memory): historie konverzace se ukládá do Supabase,
+  takže se dá navazovat („a bez DPH?“) a nic se neztratí ani po restartu.
+- Nástroje:
+  * Hledat_v_databazi: čte data přes SQL. Dotaz je zabalený do SELECT * FROM (...),
+    takže tudy nejde nic smazat ani přepsat.
+  * Vytvorit_objednavku: založí objednávku, odečte kusy ze skladu a ohlídá,
+    aby se neprodalo víc, než je skladem.
+  * Zmenit_stav_objednavky: posune objednávku (zaplacena, odeslana, dorucena, zrusena),
+    při zrušení vrátí knihy zpátky na sklad.
+  * Wikipedia: informace, které v databázi nejsou, třeba o autorech.
+  * Calculator: přesné výpočty (součty, průměry, DPH).
+- Databáze: PostgreSQL v Supabase, tabulky zakaznici, knihy, objednavky,
+  polozky_objednavky (skript databaze.sql).
+
+
+Na čem mi záleželo
+------------------
+- Agent si nic nevymýšlí, čísla a jména vždycky ověřuje v databázi.
+- Zapisuje jen přes dva předem připravené SQL dotazy s parametry, ne vlastním SQL.
+  Kontroly (neexistující zákazník nebo kniha, málo kusů, už doručená objednávka) jsou
+  přímo v SQL, takže je agent nemůže obejít.
+- Před každým zápisem shrne, co udělá, a počká na potvrzení.
+- Když po objednávce zbydou méně než 3 kusy, upozorní a navrhne doobjednání.
+
+
+Soubory
+-------
+- Asistent_knihkupectvi.json  workflow pro import do n8n
+- databaze.sql                tabulky a ukázková data (spustit v Supabase SQL Editoru)
+- popis_reseni.txt            tento popis
+
+
+Jak to rozběhnout u sebe
+------------------------
+1. V Supabase (nebo jiném PostgreSQL) spustit databaze.sql.
+2. V n8n Import from File -> Asistent_knihkupectvi.json.
+3. Nastavit přihlašovací údaje: OpenAI API klíč a připojení k PostgreSQL
+   (uzly OpenAI model, Paměť v databázi a tři databázové nástroje).
+4. Uložit a zapnout (Publish), v uzlu Chat je pak odkaz na veřejný chat.
+
+
+Ukázkové dotazy
+---------------
+- Které knihy nejsou skladem?
+- Kdo je náš nejlepší zákazník podle útraty?
+- Jaké byly tržby v listopadu 2026? A kolik je to bez 21 % DPH?
+- Kolik kusů knih Karla Čapka máme skladem a kdy Čapek zemřel?
+- Jana Nováková chce 2× Saturnin.  (agent shrne objednávku a čeká na „ano“)
+- Objednej Petrovi Svobodovi 3 kusy Duny.  (sklad klesne na 0, agent upozorní)
+- Zruš objednávku 11.  (knihy se vrátí na sklad)
+- Označ objednávku 1 jako zrušenou.  (odmítne, objednávka už je doručená)

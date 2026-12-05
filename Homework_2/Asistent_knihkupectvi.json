@@ -1,0 +1,319 @@
+{
+  "name": "Asistent knihkupectví",
+  "nodes": [
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "4dcfe5f5-d6fa-4eaa-9ed0-750d32371c0c",
+      "name": "OpenAI model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2336,
+        592
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "Q9mFaICWbubpCZ01",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "tableName": "historie_chatu",
+        "contextWindowLength": 10
+      },
+      "id": "649e3874-9722-4118-886a-cc6357c158ee",
+      "name": "Paměť v databázi",
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        2496,
+        592
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "9Gn8eeWyy6Xa8mk6",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Přečte data z databáze knihkupectví. Pošli jeden dotaz SELECT (může začínat i WITH). Zapisovat tímto nástrojem nejde.",
+        "operation": "executeQuery",
+        "query": "SELECT * FROM (\n{{ $fromAI('sql_dotaz', 'Jeden PostgreSQL dotaz SELECT bez středníku na konci', 'string').replace(/;\\s*$/, '') }}\n) AS vysledek",
+        "options": {}
+      },
+      "id": "f5cb4a5d-ba86-4b9f-b817-5143d425a3bb",
+      "name": "Hledat_v_databazi",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        2656,
+        592
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "9Gn8eeWyy6Xa8mk6",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Založí novou objednávku jedné knihy pro existujícího zákazníka a odečte prodané kusy ze skladu. Používej až po potvrzení uživatelem. Vrátí číslo objednávky, cenu a kolik kusů zbylo skladem.",
+        "operation": "executeQuery",
+        "query": "WITH vstup AS (SELECT $1::int AS zakaznik_id, $2::int AS kniha_id, $3::int AS pocet),\nkniha AS (SELECT k.* FROM knihy k JOIN vstup v ON k.id = v.kniha_id),\nzakaznik AS (SELECT z.* FROM zakaznici z JOIN vstup v ON z.id = v.zakaznik_id),\nnova_objednavka AS (\n  INSERT INTO objednavky (zakaznik_id, datum, stav)\n  SELECT v.zakaznik_id, CURRENT_DATE, 'nova'\n  FROM vstup v, kniha k, zakaznik z\n  WHERE v.pocet > 0 AND k.skladem_ks >= v.pocet\n  RETURNING id\n),\npolozka AS (\n  INSERT INTO polozky_objednavky (objednavka_id, kniha_id, pocet_ks, cena_za_ks_kc)\n  SELECT o.id, k.id, v.pocet, k.cena_kc FROM nova_objednavka o, kniha k, vstup v\n  RETURNING objednavka_id\n),\nsklad AS (\n  UPDATE knihy SET skladem_ks = knihy.skladem_ks - v.pocet\n  FROM vstup v\n  WHERE knihy.id = v.kniha_id AND EXISTS (SELECT 1 FROM nova_objednavka)\n  RETURNING knihy.skladem_ks\n)\nSELECT\n  CASE\n    WHEN NOT EXISTS (SELECT 1 FROM zakaznik) THEN 'Chyba: zákazník s tímto ID neexistuje.'\n    WHEN NOT EXISTS (SELECT 1 FROM kniha) THEN 'Chyba: kniha s tímto ID neexistuje.'\n    WHEN (SELECT pocet FROM vstup) <= 0 THEN 'Chyba: počet kusů musí být aspoň 1.'\n    WHEN NOT EXISTS (SELECT 1 FROM nova_objednavka) THEN 'Chyba: skladem je jen ' || (SELECT skladem_ks FROM kniha) || ' ks.'\n    ELSE 'Objednávka vytvořena.'\n  END AS vysledek,\n  (SELECT id FROM nova_objednavka) AS cislo_objednavky,\n  (SELECT jmeno FROM zakaznik) AS zakaznik,\n  (SELECT nazev FROM kniha) AS kniha,\n  (SELECT pocet FROM vstup) AS pocet_ks,\n  (SELECT pocet FROM vstup) * (SELECT cena_kc FROM kniha) AS cena_celkem_kc,\n  (SELECT skladem_ks FROM sklad) AS zbyva_skladem",
+        "options": {
+          "queryReplacement": "={{ $fromAI('zakaznik_id', 'ID zákazníka z tabulky zakaznici', 'number') }}, {{ $fromAI('kniha_id', 'ID knihy z tabulky knihy', 'number') }}, {{ $fromAI('pocet_ks', 'Počet kusů, aspoň 1', 'number') }}"
+        }
+      },
+      "id": "6212be95-a74c-4b17-b72c-f45ca97480fd",
+      "name": "Vytvorit_objednavku",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        2816,
+        592
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "9Gn8eeWyy6Xa8mk6",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Změní stav existující objednávky na zaplacena, odeslana, dorucena nebo zrusena. Při zrušení vrátí knihy zpět na sklad. Doručené a zrušené objednávky už měnit nejde. Používej až po potvrzení uživatelem.",
+        "operation": "executeQuery",
+        "query": "WITH vstup AS (SELECT $1::int AS objednavka_id, $2::text AS novy_stav),\npuvodni AS (SELECT o.* FROM objednavky o JOIN vstup v ON o.id = v.objednavka_id),\nzmena AS (\n  UPDATE objednavky o SET stav = v.novy_stav\n  FROM vstup v\n  WHERE o.id = v.objednavka_id AND o.stav NOT IN ('zrusena', 'dorucena')\n  RETURNING o.id, o.stav\n),\nvraceni AS (\n  UPDATE knihy k SET skladem_ks = k.skladem_ks + p.pocet_ks\n  FROM polozky_objednavky p, vstup v\n  WHERE p.objednavka_id = v.objednavka_id AND p.kniha_id = k.id\n    AND v.novy_stav = 'zrusena' AND EXISTS (SELECT 1 FROM zmena)\n  RETURNING k.nazev, k.skladem_ks\n)\nSELECT\n  CASE\n    WHEN NOT EXISTS (SELECT 1 FROM puvodni) THEN 'Chyba: objednávka s tímto číslem neexistuje.'\n    WHEN NOT EXISTS (SELECT 1 FROM zmena) THEN 'Chyba: objednávka je ve stavu ' || (SELECT stav FROM puvodni) || ', ten už měnit nejde.'\n    ELSE 'Stav objednávky změněn.'\n  END AS vysledek,\n  (SELECT stav FROM puvodni) AS puvodni_stav,\n  (SELECT stav FROM zmena) AS novy_stav,\n  (SELECT string_agg(nazev || ': teď ' || skladem_ks || ' ks', ', ') FROM vraceni) AS vraceno_na_sklad",
+        "options": {
+          "queryReplacement": "={{ $fromAI('objednavka_id', 'Číslo objednávky', 'number') }}, {{ $fromAI('novy_stav', 'Nový stav: zaplacena, odeslana, dorucena nebo zrusena', 'string') }}"
+        }
+      },
+      "id": "758e5258-2ffa-4c70-a811-349d6c4da267",
+      "name": "Zmenit_stav_objednavky",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        2976,
+        592
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "9Gn8eeWyy6Xa8mk6",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Bezpečnost a ošetření chyb\n\n- **Čtení nemůže nic smazat:** dotaz agenta je vložený do `SELECT * FROM ( … )`, takže jakýkoli DELETE nebo UPDATE skončí chybou.\n- **Zápis jen přes dva připravené dotazy** s parametry ($1, $2, $3), agent tedy nemůže napsat vlastní zápisový SQL.\n- **Kontroly v SQL:** neexistující zákazník nebo kniha, nedostatek kusů, změna doručené či zrušené objednávky. Agent dostane srozumitelnou hlášku.\n- **Potvrzení:** před každým zápisem agent shrne, co udělá, a čeká na „ano“.\n- **Hlídání skladu:** pod 3 kusy agent upozorní a navrhne doobjednání.",
+        "height": 420,
+        "width": 460,
+        "color": 3
+      },
+      "id": "6a6668dc-3853-4c6e-99f8-e5f8d1da9600",
+      "name": "Bezpečnost",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1776,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Asistent knihkupectví\n\nAI agent, který pomáhá personálu malého knihkupectví. Odpovídá na dotazy nad databází a umí do ní i zapisovat.\n\n**Jak to funguje**\nZpráva z chatu jde do AI agenta (OpenAI gpt-4.1-mini). Agent si sám vybírá nástroje, dokud nemá odpověď.\n\n**Nástroje**\n- Hledat_v_databazi: čtení přes SQL, jen SELECT\n- Vytvorit_objednavku: nová objednávka + odečtení skladu\n- Zmenit_stav_objednavky: posun stavu, při zrušení vrácení na sklad\n- Wikipedia, Calculator\n\n**Paměť** se ukládá do tabulky historie_chatu v Supabase, takže vydrží i restart.\n\n**Databáze:** PostgreSQL v Supabase, data vytvoří skript databaze.sql.",
+        "height": 520,
+        "width": 460,
+        "color": 4
+      },
+      "id": "22752fad-c980-4caa-99b2-a09bbaf7a0d0",
+      "name": "Popis",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1776,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "public": true,
+        "mode": "hostedChat",
+        "initialMessages": "Ahoj, jsem asistent knihkupectví. 📚\nZeptej se mě třeba, co dochází na skladě, kdo je náš nejlepší zákazník, nebo mi zadej novou objednávku.",
+        "options": {
+          "title": "Asistent knihkupectví",
+          "subtitle": "Dotazy na sklad, zákazníky, objednávky a tržby",
+          "inputPlaceholder": "Napiš dotaz…"
+        }
+      },
+      "id": "55811467-f2e8-4275-912c-28190bcf0635",
+      "name": "Chat",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        2384,
+        320
+      ],
+      "webhookId": "b28b56f5-4816-4427-a54c-296ff7135cf4"
+    },
+    {
+      "parameters": {},
+      "id": "bafb1772-4f88-420c-b3ea-b4a76f8d4737",
+      "name": "Wikipedia",
+      "type": "@n8n/n8n-nodes-langchain.toolWikipedia",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        592
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "72d9d606-2f7e-456f-bbde-cbc2ab33d119",
+      "name": "Calculator",
+      "type": "@n8n/n8n-nodes-langchain.toolCalculator",
+      "typeVersion": 1,
+      "position": [
+        3296,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "Jsi asistent malého knihkupectví. Pomáháš personálu s dotazy na knihy, sklad, zákazníky, objednávky a tržby. Mluvíš česky, přirozeně a stručně, jako ochotný kolega za pultem.\n\nCo máš k dispozici:\n- Hledat_v_databazi: přečte data z databáze knihkupectví pomocí SQL dotazu SELECT.\n- Vytvorit_objednavku: založí novou objednávku jedné knihy pro existujícího zákazníka a odečte kusy ze skladu.\n- Zmenit_stav_objednavky: posune objednávku do dalšího stavu. Při zrušení vrátí knihy na sklad.\n- Wikipedia: obecné informace o autorech a knihách, které v databázi nejsou.\n- Calculator: přesné počítání (součty, průměry, procenta, DPH).\n\nJak vypadá databáze (PostgreSQL):\n- zakaznici (id, jmeno, email, mesto, registrovan)\n- knihy (id, nazev, autor, zanr, rok_vydani, cena_kc, skladem_ks)\n- objednavky (id, zakaznik_id, datum, stav), kde stav je nova, zaplacena, odeslana, dorucena nebo zrusena\n- polozky_objednavky (id, objednavka_id, kniha_id, pocet_ks, cena_za_ks_kc)\n\nJak postupuješ:\n1. Čísla, ceny, stav skladu ani jména si nikdy nevymýšlej. Vždy si je nejdřív ověř v databázi.\n2. Tržby počítej jako součet pocet_ks * cena_za_ks_kc a zrušené objednávky do nich nezahrnuj, pokud uživatel nechce jinak.\n3. Když dotaz skončí chybou, přečti si hlášku, oprav dotaz a zkus to znovu.\n4. Než cokoli zapíšeš (nová objednávka, změna stavu), nejdřív si v databázi dohledej aktuální údaje: ID zákazníka a knihy, cenu a počet kusů skladem, u změny stavu aktuální stav objednávky. Ve shrnutí uváděj jen to, co ti databáze opravdu vrátila. Doručené a zrušené objednávky měnit nejde, takže to v takovém případě rovnou řekni a o potvrzení nežádej. Stejně tak, když kniha není skladem. Jinak uživateli shrň, co přesně uděláš, včetně ceny, a počkej na jeho výslovné potvrzení („ano“, „potvrzuji“). Bez potvrzení nic nezapisuj.\n5. Po vytvoření objednávky se podívej, kolik kusů zbylo. Když jsou to méně než 3 kusy, upozorni na to a navrhni doobjednání.\n6. Objednávka obsahuje vždy jednu knihu. Když zákazník chce víc různých titulů, vytvoř pro každý samostatnou objednávku (každou po potvrzení).\n7. Ceny piš v Kč s mezerou mezi tisíci (1 925 Kč). Delší výpisy dávej do přehledného seznamu.",
+          "maxIterations": 15
+        }
+      },
+      "id": "ff6ab439-5014-40f7-aaed-a23cbf055840",
+      "name": "Asistent knihkupectví (AI agent)",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        320
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "OpenAI model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Paměť v databázi": {
+      "ai_memory": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hledat_v_databazi": {
+      "ai_tool": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vytvorit_objednavku": {
+      "ai_tool": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Zmenit_stav_objednavky": {
+      "ai_tool": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat": {
+      "main": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wikipedia": {
+      "ai_tool": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculator": {
+      "ai_tool": [
+        [
+          {
+            "node": "Asistent knihkupectví (AI agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "c390e6ef-3381-4617-a43b-5c13cfbcc1c9",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f1e43c82d9dbf33c14cdc898762903087affd1253fa5fcdb4753bf4084f0ab1d"
+  },
+  "nodeGroups": [],
+  "id": "nCWnOiWPLoAMAxlO",
+  "tags": []
+}
